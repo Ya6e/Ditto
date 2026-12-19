@@ -2,6 +2,7 @@
 #include "CP_Main.h"
 #include "ProcessPaste.h"
 #include "ClipIds.h"
+#include <algorithm>
 #include <utility>
 #include <vector>
 
@@ -10,6 +11,54 @@
 static char THIS_FILE[]=__FILE__;
 #define new DEBUG_NEW
 #endif
+
+namespace
+{
+	bool IsChromiumWindowClass(HWND hWnd)
+	{
+		if (hWnd == NULL || !::IsWindow(hWnd))
+		{
+			return false;
+		}
+
+		TCHAR className[128] = {};
+		if (::GetClassName(hWnd, className, _countof(className)) <= 0)
+		{
+			return false;
+		}
+
+		return _tcsncmp(className, _T("Chrome_WidgetWin_"), 17) == 0 ||
+			_tcscmp(className, _T("Chrome_RenderWidgetHostHWND")) == 0;
+	}
+
+	bool IsChromiumTargetWindow(HWND activeWnd, HWND focusWnd)
+	{
+		if (IsChromiumWindowClass(activeWnd) || IsChromiumWindowClass(focusWnd))
+		{
+			return true;
+		}
+
+		if (activeWnd != NULL)
+		{
+			HWND rootWnd = ::GetAncestor(activeWnd, GA_ROOT);
+			if (rootWnd != activeWnd && IsChromiumWindowClass(rootWnd))
+			{
+				return true;
+			}
+		}
+
+		if (focusWnd != NULL)
+		{
+			HWND parentWnd = ::GetParent(focusWnd);
+			if (parentWnd != NULL && IsChromiumWindowClass(parentWnd))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+}
 
 CProcessPaste::CProcessPaste()
 {
@@ -83,13 +132,49 @@ BOOL CProcessPaste::DoPaste()
 				}
 			}
 
-			if (!textIDs.empty() && !mediaIDs.empty())
+			HWND targetActive = m_bActivateTarget ? theApp.m_activeWnd.ActiveWnd() : ::GetForegroundWindow();
+			HWND targetFocus = m_bActivateTarget ? theApp.m_activeWnd.FocusWnd() : NULL;
+			if (targetActive == NULL)
+			{
+				targetActive = theApp.m_activeWnd.ActiveWnd();
+			}
+
+			// Chromium/Electron/WebView2 inputs typically consume only one image per
+			// paste event from a multi-file CF_HDROP; split media clips into sequential
+			// single-clip pastes for those targets while keeping single-shot CF_HDROP
+			// for native desktop apps (Telegram, WeChat, Explorer, etc.).
+			bool splitMediaPerClip = (mediaIDs.size() > 1) && IsChromiumTargetWindow(targetActive, targetFocus);
+			bool needSequentialPaste = (!textIDs.empty() && !mediaIDs.empty()) || splitMediaPerClip;
+
+			if (needSequentialPaste)
 			{
 				MarkAsPasted(m_pasteOptions.m_updateClipOrder);
 
 				std::vector<std::vector<int>> batches;
-				batches.push_back(std::move(textIDs));
-				batches.push_back(std::move(mediaIDs));
+				if (!textIDs.empty())
+				{
+					batches.push_back(std::move(textIDs));
+				}
+
+				if (!mediaIDs.empty())
+				{
+					if (splitMediaPerClip)
+					{
+						if (CGetSetOptions::m_bMultiPasteReverse)
+						{
+							std::reverse(mediaIDs.begin(), mediaIDs.end());
+						}
+
+						for (size_t i = 0; i < mediaIDs.size(); i++)
+						{
+							batches.push_back(std::vector<int>{ mediaIDs[i] });
+						}
+					}
+					else
+					{
+						batches.push_back(std::move(mediaIDs));
+					}
+				}
 
 				bool anyPasted = false;
 				for (size_t b = 0; b < batches.size(); b++)
