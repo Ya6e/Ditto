@@ -2,6 +2,7 @@
 
 #include "ClipIds.h"
 #include "SpecialPasteOptions.h"
+#include <memory>
 
 /*------------------------------------------------------------------*\
 	COleClipSource
@@ -11,8 +12,17 @@ class COleClipSource : public COleDataSource
 	//DECLARE_DYNAMIC(COleClipSource)
 
 public:
+	struct RenderHandshakeState
+	{
+		bool armed = false;
+		bool rendered = false;
+		DWORD lastRenderTick = 0;
+	};
+
 	CClipIDs	m_ClipIDs;
 	bool		m_bLoadedFormats;
+	bool		m_bDelayRenderForHandshake;
+	std::shared_ptr<RenderHandshakeState> m_pRenderHandshake;
 	CSpecialPasteOptions m_pasteOptions;
 
 	COleClipSource();

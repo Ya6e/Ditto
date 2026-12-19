@@ -3,6 +3,7 @@
 #include "ProcessPaste.h"
 #include "ClipIds.h"
 #include <algorithm>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -151,7 +152,8 @@ BOOL CProcessPaste::DoPaste()
 				MarkAsPasted(m_pasteOptions.m_updateClipOrder);
 
 				std::vector<std::vector<int>> batches;
-				if (!textIDs.empty())
+				bool hasTextBatch = !textIDs.empty();
+				if (hasTextBatch)
 				{
 					batches.push_back(std::move(textIDs));
 				}
@@ -179,11 +181,20 @@ BOOL CProcessPaste::DoPaste()
 				bool anyPasted = false;
 				for (size_t b = 0; b < batches.size(); b++)
 				{
+					bool hasNextBatch = (b + 1 < batches.size());
 					COleClipSource* pBatchOle = new COleClipSource();
 					pBatchOle->m_pasteOptions = m_pasteOptions;
 					for (size_t k = 0; k < batches[b].size(); k++)
 					{
 						pBatchOle->m_ClipIDs.Add(batches[b][k]);
+					}
+
+					std::shared_ptr<COleClipSource::RenderHandshakeState> handshake;
+					if (hasNextBatch)
+					{
+						handshake = std::make_shared<COleClipSource::RenderHandshakeState>();
+						pBatchOle->m_bDelayRenderForHandshake = true;
+						pBatchOle->m_pRenderHandshake = handshake;
 					}
 
 					if (!pBatchOle->DoImmediateRender())
@@ -194,12 +205,15 @@ BOOL CProcessPaste::DoPaste()
 
 					pBatchOle->CacheGlobalData(theApp.m_cfIgnoreClipboard, NewGlobalP("Ignore", sizeof("Ignore")));
 					pBatchOle->SetClipboard(); // OLE clipboard owns pBatchOle now
-					COleDataSource::FlushClipboard();
+					if (!hasNextBatch)
+					{
+						COleDataSource::FlushClipboard();
+					}
 					theApp.PumpMessageEx();
 
 					if (anyPasted)
 					{
-						Sleep(50);
+						Sleep(10);
 						theApp.PumpMessageEx();
 					}
 
@@ -207,13 +221,34 @@ BOOL CProcessPaste::DoPaste()
 					theApp.m_activeWnd.SendPaste(!anyPasted && m_bActivateTarget);
 					anyPasted = true;
 
-					if (b + 1 < batches.size())
+					if (hasNextBatch)
 					{
-						for (int step = 0; step < 14; step++)
+						if (handshake)
 						{
-							Sleep(25);
-							theApp.PumpMessageEx();
+							handshake->armed = true;
+							handshake->rendered = false;
+							handshake->lastRenderTick = 0;
 						}
+
+						DWORD settleMs = (b == 0 && hasTextBatch) ? 60 : 35;
+						DWORD waitStart = GetTickCount();
+						while ((GetTickCount() - waitStart) < 350)
+						{
+							Sleep(5);
+							theApp.PumpMessageEx();
+							DWORD now = GetTickCount();
+							if (handshake &&
+								handshake->rendered &&
+								(now - handshake->lastRenderTick) >= settleMs &&
+								(now - waitStart) >= settleMs)
+							{
+								break;
+							}
+						}
+						Log(StrF(_T("Sequential paste batch %d wait finished in %lu ms (rendered=%d)"),
+							(int)(b + 1),
+							(unsigned long)(GetTickCount() - waitStart),
+							(handshake && handshake->rendered) ? 1 : 0));
 					}
 				}
 

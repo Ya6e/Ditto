@@ -28,6 +28,7 @@ COleClipSource
 COleClipSource::COleClipSource()
 {
 	m_bLoadedFormats = false;
+	m_bDelayRenderForHandshake = false;
 	m_convertToHDROPOnDelayRender = false;
 }
 
@@ -1315,6 +1316,17 @@ INT_PTR COleClipSource::PutFormatOnClipboard(CClipFormats *pFormats)
 			continue;
 		}
 
+		if (m_bDelayRenderForHandshake)
+		{
+			Log(StrF(_T("Delay-rendering clipboard type: %s for handshake"), GetFormatName(pCF->m_cfType)));
+			CClipFormat cachedFormat(pCF->m_cfType, pCF->m_hgData);
+			m_DelayRenderedFormats.Add(cachedFormat);
+			cachedFormat.m_autoDeleteData = false; // owned by m_DelayRenderedFormats
+			pCF->m_hgData = 0; // transferred to m_DelayRenderedFormats
+			DelayRenderData(pCF->m_cfType);
+			continue;
+		}
+
 		Log(StrF(_T("Setting clipboard type: %s to the clipboard"), GetFormatName(pCF->m_cfType)));
 
 		CacheGlobalData(pCF->m_cfType, pCF->m_hgData);
@@ -1446,6 +1458,12 @@ BOOL COleClipSource::OnRenderGlobalData(LPFORMATETC lpFormatEtc, HGLOBAL* phGlob
 			::GlobalFree(hData);
 		}
 		bRet = TRUE;
+	}
+
+	if (bRet && m_pRenderHandshake && m_pRenderHandshake->armed)
+	{
+		m_pRenderHandshake->rendered = true;
+		m_pRenderHandshake->lastRenderTick = GetTickCount();
 	}
 
 	bInHere = false;
